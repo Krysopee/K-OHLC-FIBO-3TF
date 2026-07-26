@@ -4,6 +4,18 @@
 
 Basé sur la suite K-Equinoxe (indicateurs propriétaires) © Krysopée, représentée par Jean-Luc Manzaroli — adaptation communautaire, autonome, sans aucune dépendance externe.
 
+## Avertissement
+
+[#avertissement](#avertissement)
+
+**Cet indicateur est un outil d'aide à la lecture graphique. Ce n'est en aucun cas un conseil en investissement, une recommandation de trading, ni une garantie de performance.**
+
+- Les niveaux OHLC, les zones Fibonacci et les confluences affichées sont des constructions techniques calculées sur des données historiques — elles ne prédisent pas les mouvements futurs du marché.
+- Le trading sur les marchés financiers comporte un risque de perte en capital. Les performances passées ne préjugent pas des performances futures.
+- Cet outil est distribué à titre gratuit et communautaire, sous licence MIT (voir `LICENSE`), **sans garantie d'exactitude, de fiabilité ou d'adéquation à un objectif particulier**. Son utilisation relève de la seule responsabilité de l'utilisateur.
+- Krysopée et ses représentants ne sauraient être tenus responsables de décisions de trading prises sur la base de cet indicateur.
+
+Si vous n'êtes pas certain de la manière d'interpréter ces informations dans votre propre stratégie, consultez un conseiller financier qualifié avant toute prise de décision.
 ---
 
 ## En bref
