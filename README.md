@@ -27,7 +27,7 @@ Un tableau de bord interactif directement sur le graphique permet d'activer/dés
 ## Guide d'utilisation complet
 
 Toutes les options, réglages et le fonctionnement détaillé des couches OHLC et Fibonacci sont décrits dans :
-👉 [`docs/GUIDE-UTILISATION.md`](docs/GUIDE-UTILISATION.md)
+👉 [GUIDE-UTILISATION.md`](GUIDE-UTILISATION.md)
 
 ## Licence
 
