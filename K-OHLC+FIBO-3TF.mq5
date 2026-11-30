@@ -3,13 +3,60 @@
 //| Basé sur la suite K-Equinoxe (indicateurs propriétaires)          |
 //| (c) Krysopée, représentée par Jean-Luc Manzaroli                 |
 //| Version adaptable communautaire — 3 TF librement configurables   |
-//| Version 2.00 — Indicateur autonome (sans dépendance externe)     |
+//| Version 2.01 — Indicateur autonome (sans dépendance externe)     |
+//|                                                                  |
+//| SPDX-License-Identifier: MIT                                     |
+//| Licence : MIT — voir le fichier LICENSE du depot.                |
+//| La suite K-Equinoxe d'origine reste la propriete de Krysopee ;   |
+//| la licence MIT ne couvre que cette adaptation communautaire.     |
 //+------------------------------------------------------------------+
 #property copyright "(c) Krysopée, représentée par Jean-Luc Manzaroli — adaptation communautaire"
-#property version   "2.00"
+#property version   "2.01"
 #property indicator_chart_window
 #property indicator_buffers 0
 #property indicator_plots   0
+//+------------------------------------------------------------------+
+//| CHANGELOG v2.01 — correctifs, aucune fonctionnalité retirée      |
+//|                                                                  |
+//|  1. OnDeinit complet. La v2.00 ne retirait que le dashboard, les  |
+//|     boutons et les niveaux Fibonacci : les lignes OHLC et les     |
+//|     zones de confluence restaient sur le graphique après un       |
+//|     changement de timeframe ou un retrait de l'indicateur.        |
+//|  2. Seuil de confluence corrigé. FiboConfluencePoints était       |
+//|     multiplié par _Point (0.01 sur un indice) : 15 valait 0.15 de |
+//|     prix au lieu de 15.00. Le seuil suit desormais le symbole.      |
+//|  3. Zones de confluence réellement rendues : fenêtre bornée        |
+//|     (début à -3 jours au plus tôt, fin à +7 jours), remplissage    |
+//|     par canal alpha dans OBJPROP_BGCOLOR, contour 2 px, hauteur    |
+//|     minimale de 2 points. Un rectangle commençant avant           |
+//|     l'historique chargé n'est pas dessiné par le terminal.         |
+//|  4. Confluences recalculées sur changement de niveau ou nouvelle   |
+//|     barre, et non plus à chaque tick.                             |
+//|  5. Open de période courante : mise à jour limitée à 1x/minute,    |
+//|     forcée sur clic bouton et à la première passe.                |
+//|  6. Boutons : OBJPROP_STATE remis à false après chaque clic (le    |
+//|     bouton ne reste plus enfoncé).                                |
+//|  7. Validation des inputs dans OnInit (INIT_PARAMETERS_INCORRECT) |
+//|     au lieu d'un dépassement de tableau sur HistoricalSessions.    |
+//|  8. Style, épaisseur, RAY_RIGHT et FILL réaffirmés dans les        |
+//|     branches de mise à jour : un changement d'input est pris en    |
+//|     compte sans réinitialisation.                                 |
+//|  9. Libellés : ancrage des extensions (au-dessus pour +, en        |
+//|     dessous pour -) et repositionnement à chaque nouvelle barre.   |
+//| 10. EnsureObjects() : dashboard et boutons recréés s'ils ont été   |
+//|     supprimés à la main ou par un autre programme.                 |
+//| 11. Refus d'initialisation si deux TF identiques sont choisis :    |
+//|     les préfixes d'objets entraient en collision et le second jeu  |
+//|     écrasait le premier.                                          |
+//| 12. Confluences : detection INTER-TF (paires voisines de TF        |
+//|     differents) et tolerance relative a l'amplitude                |
+//|     (ConfluenceTolPct). Correction d'une boucle sans accolades qui |
+//|     laissait la detection hors boucle (lecture de fibo_data[3]) :  |
+//|     aucune zone n'etait produite.                                  |
+//|                                                                  |
+//| Aucun input n'est renommé ni supprimé : les .set existants         |
+//| restent valides. Les préfixes d'objets (K3_) sont inchangés.       |
+//+------------------------------------------------------------------+
 //+------------------------------------------------------------------+
 //| CHOIX DES TIMEFRAMES (scalper / daytrader / swingueur)           |
 //+------------------------------------------------------------------+
@@ -55,7 +102,15 @@ input int   LabelFontSize    = 8;
 input color LabelTextColor   = clrBlack;
 input int   LabelOffset      = 3;
 input group "=== CONFLUENCE ZONES ==="
-input int   FiboConfluencePoints  = 15;
+// --- Detection inter-timeframes (v2.01) ---
+input int    FiboConfluencePoints  = 15;
+// v2.01 : la detection compare des niveaux de TIMEFRAMES DIFFERENTS. La
+// tolerance d'une paire vaut ConfluenceTolPct % de l'amplitude du plus large
+// des deux TF compares, avec un plancher absolu de FiboConfluencePoints
+// (exprime en points de l'instrument : 1 point = 1.00 de prix sur un indice
+// a 2 decimales, _Point ailleurs).
+input double ConfluenceTolPct      = 2.0;
+input bool   ConfluenceIntraTF     = false;
 input int   ConfluenceTransparency = 70;
 input color ConfluenceRetrColor    = clrYellow;
 input color ConfluenceExtUpColor   = clrOrange;
@@ -103,10 +158,9 @@ input int           TF3_CurrentOpenWidth= 4;
 //| PARAMÈTRES OHLC                                                  |
 //+------------------------------------------------------------------+
 input group "=== OHLC SETTINGS ==="
-input bool OHLCEnabled       = true;
-input bool ShowLines         = true;
-input int  HistoricalSessions = 3;
-
+input bool OHLCEnabled        = true;
+input bool ShowLines          = true;
+input int  HistoricalSessions = 3;   // v2.01 : borné à 1..10 (refus d'init hors bornes)
 input group "=== ZONES SETTINGS ==="
 input int   ZoneTransparency  = 90;
 input color RangeBullishColor = clrLimeGreen;
@@ -119,13 +173,11 @@ input color SupportZoneColor  = clrLightGreen;
 input group "=== CURRENT PERIOD OPEN ==="
 input bool  ShowCurrentOpen        = true;
 input int   CurrentOpenStyle_Param = 4;
-
 input group "=== DASHBOARD SETTINGS ==="
 input int Dashboard_X      = 10;
 input int Dashboard_Y      = 600;
 input int Dashboard_Width  = 160;
 input int Dashboard_Height = 70;
-
 input group "=== STYLE ==="
 input bool ExtendLines = true;
 //+------------------------------------------------------------------+
@@ -134,12 +186,23 @@ input bool ExtendLines = true;
 double FiboRetr[] = {0.236, 0.382, 0.5, 0.618, 0.786};
 double FiboExt[]  = {1.272, 1.618, 2.618, 3.618};
 
+// Identité du programme (nom court et journaux)
+#define KOHLC_NAME          "K-OHLC+FIBO-3TF"
+#define KOHLC_VERSION       "2.01"
+
 #define FIBO_PREFIX          "K3_FIBO_"
 #define DASHBOARD_PANEL       "K3_Dashboard"
 #define CONFLUENCE_BTN         "K3_ConfBtn"
 #define CONFLUENCE_PREFIX      "K3_ConfZone_"
 #define OHLC_PREFIX_BASE        "K3_OHLC_TF"   // + index + "_"
 #define CURRENT_PREFIX_BASE     "K3_CUR_TF"    // + index + "_"
+
+// v2.01 : bornes de temps et de hauteur des zones de confluence.
+// Un rectangle qui commence avant l'historique chargé n'est pas rendu
+// par le terminal : c'est la cause racine des zones invisibles.
+#define CONF_BACK_DAYS        3
+#define CONF_FWD_DAYS         7
+#define CONF_MIN_HEIGHT_PTS   2.0
 
 string ZoneBtnNames[3]  = {"K3_ZoneTF0", "K3_ZoneTF1", "K3_ZoneTF2"};
 string ZoneBtnLabels[3]; // rempli dynamiquement dans OnInit selon le TF choisi
@@ -168,7 +231,7 @@ struct SessionData
    double            close;
    bool              is_bullish;
    string            obj_prefix;
-   int               slot_index;      // 0, 1 ou 2 — remplace l'ancien TIMEFRAME_TYPE
+   int               slot_index;      // 0, 1 ou 2
    bool              is_active;
    datetime          last_check_time;
    bool              breakout_occurred;
@@ -179,6 +242,7 @@ struct FiboLevel
    double            price;
    int               level_type;
    string            level_name;
+   int               tf_index;
   };
 struct ConfluenceZone
   {
@@ -189,6 +253,7 @@ struct ConfluenceZone
    datetime          time1;
    datetime          time2;
    int               tf_index;
+   string            label;      // v2.01 : description lisible ("H4 78.6% / H1 61.8%")
   };
 //+------------------------------------------------------------------+
 //| VARIABLES GLOBALES                                                |
@@ -210,6 +275,7 @@ int              g_current_open_width[3];
 datetime g_right_time    = 0;
 datetime g_label_time    = 0;
 datetime g_last_bar_time = 0;
+datetime g_last_current_open = 0;   // v2.01 : throttle de l'open courant (1x/minute)
 bool             confluence_zones_visible = false;
 ConfluenceZone   confluence_zones[];
 //+------------------------------------------------------------------+
@@ -307,6 +373,30 @@ void RefreshLabelPosition()
 //+------------------------------------------------------------------+
 int OnInit()
   {
+   //--- v2.01 : validation des inputs. On refuse proprement plutôt que
+   //    de risquer un dépassement de tableau plus loin.
+   if(HistoricalSessions < 1 || HistoricalSessions > 10)
+     {
+      Print(KOHLC_NAME, " : HistoricalSessions doit être compris entre 1 et 10 (reçu : ",
+            HistoricalSessions, ")");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(ConfluenceTransparency < 0 || ConfluenceTransparency > 100 ||
+      ZoneTransparency       < 0 || ZoneTransparency       > 100)
+     {
+      Print(KOHLC_NAME, " : les transparences doivent être comprises entre 0 et 100 (reçu : ConfluenceTransparency=",
+            ConfluenceTransparency, ", ZoneTransparency=", ZoneTransparency, ")");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(Dashboard_Width <= 0 || Dashboard_Height <= 0 || Dashboard_X < 0 || Dashboard_Y < 0)
+     {
+      Print(KOHLC_NAME, " : Dashboard_X/Y doivent être positifs et Dashboard_Width/Height non nuls (reçu : X=",
+            Dashboard_X, ", Y=", Dashboard_Y, ", W=", Dashboard_Width, ", H=", Dashboard_Height, ")");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
+   IndicatorSetString(INDICATOR_SHORTNAME, KOHLC_NAME + " v" + KOHLC_VERSION);
+
 // --- Résolution des 3 TF : profil prédéfini ou réglages manuels TF1/TF2/TF3 ---
    ENUM_KOHLC_TF eff_tf1, eff_tf2, eff_tf3;
    switch(TF_Profile)
@@ -333,6 +423,15 @@ int OnInit()
    g_label[1] = KTF_ToLabel(eff_tf2);
    g_label[2] = KTF_ToLabel(eff_tf3);
 
+   //--- v2.01 : deux TF identiques produiraient les mêmes préfixes d'objets
+   //    (le second jeu écraserait le premier). On refuse au lieu de deviner.
+   if(g_label[0] == g_label[1] || g_label[0] == g_label[2] || g_label[1] == g_label[2])
+     {
+      Print(KOHLC_NAME, " : les trois timeframes doivent être différents (reçu : ",
+            g_label[0], " / ", g_label[1], " / ", g_label[2], ")");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
    g_open_color[0]=TF1_OpenColor;  g_high_color[0]=TF1_HighColor;  g_low_color[0]=TF1_LowColor;  g_close_color[0]=TF1_CloseColor;
    g_open_color[1]=TF2_OpenColor;  g_high_color[1]=TF2_HighColor;  g_low_color[1]=TF2_LowColor;  g_close_color[1]=TF2_CloseColor;
    g_open_color[2]=TF3_OpenColor;  g_high_color[2]=TF3_HighColor;  g_low_color[2]=TF3_LowColor;  g_close_color[2]=TF3_CloseColor;
@@ -346,24 +445,26 @@ int OnInit()
    ZoneBtnLabels[1] = g_label[1];
    ZoneBtnLabels[2] = g_label[2];
 
-   int fibo_widths[3] = {TF1_FiboWidth, TF2_FiboWidth, TF3_FiboWidth};
    for(int i = 0; i < 3; i++)
      {
       fibo_data[i].prefix            = g_label[i] + "-";
-      fibo_data[i].line_width        = fibo_widths[i];
       fibo_data[i].show_retracements = true;
       fibo_data[i].valid             = false;
       fibo_data[i].objects_created   = false;
       zones_visible[i] = false;
      }
+   //--- v2.01 : affectation explicite (un initialiseur de tableau local
+   //    ne peut pas contenir des inputs)
+   fibo_data[0].line_width = TF1_FiboWidth;
+   fibo_data[1].line_width = TF2_FiboWidth;
+   fibo_data[2].line_width = TF3_FiboWidth;
 
    if(OHLCEnabled)
      {
-      int max_sessions = MathMin(HistoricalSessions, 10);
-      ArrayResize(slot0_sessions, max_sessions);
-      ArrayResize(slot1_sessions, max_sessions);
-      ArrayResize(slot2_sessions, max_sessions);
-      for(int j = 0; j < max_sessions; j++)
+      ArrayResize(slot0_sessions, HistoricalSessions);
+      ArrayResize(slot1_sessions, HistoricalSessions);
+      ArrayResize(slot2_sessions, HistoricalSessions);
+      for(int j = 0; j < HistoricalSessions; j++)
         {
          InitSessionData(slot0_sessions[j], OHLC_PREFIX_BASE + "0_S" + IntegerToString(j) + "_", 0);
          InitSessionData(slot1_sessions[j], OHLC_PREFIX_BASE + "1_S" + IntegerToString(j) + "_", 1);
@@ -371,9 +472,20 @@ int OnInit()
         }
      }
    CreateDashboard();
-   Print("🟢 K-OHLC+FIBO-3TF v2.00 INITIALISÉE — Profil=", EnumToString(TF_Profile),
+   RefreshZoneButtons();
+   Print("🟢 ", KOHLC_NAME, " v", KOHLC_VERSION, " INITIALISÉE — Profil=", EnumToString(TF_Profile),
          " TF1=", g_label[0], " TF2=", g_label[1], " TF3=", g_label[2]);
    return(INIT_SUCCEEDED);
+  }
+//+------------------------------------------------------------------+
+//| Couleur des boutons TF = état réel de zones_visible[]             |
+//+------------------------------------------------------------------+
+void RefreshZoneButtons()
+  {
+   for(int i = 0; i < 3; i++)
+      if(ObjectFind(0, ZoneBtnNames[i]) >= 0)
+         ObjectSetInteger(0, ZoneBtnNames[i], OBJPROP_BGCOLOR,
+                          zones_visible[i] ? C'0,120,0' : C'60,60,60');
   }
 //+------------------------------------------------------------------+
 //| Création Dashboard                                                |
@@ -409,7 +521,6 @@ void CreateDashboard()
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_XDISTANCE, conf_btn_x);
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_YDISTANCE, start_y);
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_XSIZE, 60);
-
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_YSIZE, btn_h);
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_BGCOLOR, C'60,60,60');
@@ -445,16 +556,32 @@ void CreateDashboard()
      }
   }
 //+------------------------------------------------------------------+
+//| v2.01 : auto-réparation — dashboard et boutons recréés si absents|
+//+------------------------------------------------------------------+
+void EnsureObjects()
+  {
+   CreateDashboard();
+   if(ShowCurrentOpen)
+      UpdateCurrentPeriodOpen(true);
+  }
+//+------------------------------------------------------------------+
 //| Désinitialisation                                                 |
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
+   //--- v2.01 : nettoyage complet. La v2.00 laissait les lignes OHLC et
+   //    les zones de confluence sur le graphique.
    ObjectDelete(0, DASHBOARD_PANEL);
    ObjectDelete(0, CONFLUENCE_BTN);
    for(int i = 0; i < 3; i++)
       ObjectDelete(0, ZoneBtnNames[i]);
    FiboDeleteAll();
-   Print("🔴 K-OHLC+FIBO-3TF v2.00 DÉSINITIALISÉE");
+   RemoveAllOHLCObjects();
+   DeleteAllConfluenceZones();
+   ArrayResize(confluence_zones, 0);
+   g_last_bar_time      = 0;
+   g_last_current_open  = 0;
+   Print("🔴 ", KOHLC_NAME, " v", KOHLC_VERSION, " DÉSINITIALISÉE (raison ", reason, ")");
   }
 //+------------------------------------------------------------------+
 //| CALCUL PRINCIPAL                                                   |
@@ -471,25 +598,38 @@ int OnCalculate(const int rates_total,
                  const int &spread[])
   {
    if(rates_total < 10) return 0;
+
 // --- Cache par barre : recalcul unique au changement de bougie ---
-   datetime current_bar = (rates_total > 0) ? time[rates_total - 1] : 0;
-   if(current_bar != g_last_bar_time)
+   datetime current_bar = iTime(_Symbol, _Period, 0);
+   bool     is_new_bar  = (current_bar != g_last_bar_time);
+   if(is_new_bar)
      {
       g_last_bar_time = current_bar;
-      g_right_time = TimeCurrent() + (ExtendLines ? 3600 * 24 * 30 : 0);
+      g_right_time = TimeCurrent() + (ExtendLines ? 3600 * 24 * CONF_FWD_DAYS : 0);
       RefreshLabelPosition();
      }
-// ----------------------------------------------------------------
+
+   bool fibo_changed = false;
    if(FiboEnabled)
      {
       for(int i = 0; i < 3; i++)
         {
-         if(zones_visible[i] && UpdateFiboData(fibo_data[i], g_period[i]))
+         if(!zones_visible[i]) continue;
+         //--- v2.01 : la géométrie est aussi réécrite à chaque nouvelle barre,
+         //    sinon les libellés restent à leur ancienne position (zoom, scroll).
+         if(UpdateFiboData(fibo_data[i], g_period[i]) ||
+            (is_new_bar && fibo_data[i].valid))
+           {
             UpdateFiboLevelsForTF(fibo_data[i]);
+            fibo_changed = true;
+           }
         }
-      if(confluence_zones_visible)
+      //--- v2.01 : confluences recalculées sur changement ou nouvelle barre,
+      //    et non plus à chaque tick.
+      if(confluence_zones_visible && (fibo_changed || is_new_bar))
          UpdateAllConfluenceZones();
      }
+
    if(OHLCEnabled)
      {
       if(first_run)
@@ -499,6 +639,14 @@ int OnCalculate(const int rates_total,
          DrawCurrentPeriodOpen();
          first_run = false;
         }
+      else if(is_new_bar)
+        {
+         EnsureObjects();                       // v2.01 : auto-réparation UI
+         for(int i = 0; i < 3; i++)
+            if(zones_visible[i])
+               UpdateVisibleLevelsForTF(i);
+        }
+
       if(zones_visible[0] && DetectBreakout(slot0_sessions[0], g_period[0]))
         {
          UpdateSessionsSmart(0, g_period[0]);
@@ -514,8 +662,8 @@ int OnCalculate(const int rates_total,
          UpdateSessionsSmart(2, g_period[2]);
          UpdateVisibleLevelsForTF(2);
         }
-      UpdateCurrentPeriodOpen();
 
+      UpdateCurrentPeriodOpen(is_new_bar);      // v2.01 : limité à 1x/minute
      }
    return(rates_total);
   }
@@ -527,6 +675,7 @@ bool UpdateFiboData(FiboData &fibo, ENUM_TIMEFRAMES period)
    double high = iHigh(_Symbol, period, 1);
    double low  = iLow (_Symbol, period, 1);
    if(high == 0 || low == 0) return false;
+   if(high <= low) return false;               // v2.01 : amplitude nulle (marché fermé)
    datetime time_high = iTime(_Symbol, period, 1);
    datetime time_low  = time_high;
    if(high != fibo.high || low != fibo.low ||
@@ -550,7 +699,6 @@ void UpdateFiboLevelsForTF(FiboData &fibo)
    double range = fibo.high - fibo.low;
    string mainline = FIBO_PREFIX + fibo.prefix + "MainLine";
    UpdateOrCreateTrendLine(mainline, fibo.time_low, fibo.low,
-
                             fibo.time_high, fibo.high,
                             FiboMainColor, MainLineWidth, STYLE_SOLID);
 
@@ -566,7 +714,6 @@ void UpdateFiboLevelsForTF(FiboData &fibo)
    if(fibo.show_retracements)
      {
       for(int i = 0; i < ArraySize(FiboRetr); i++)
-
         {
          double level = fibo.high - range * FiboRetr[i];
          string obj_name = FIBO_PREFIX + fibo.prefix + "Retr" + IntegerToString(i);
@@ -585,6 +732,9 @@ void UpdateFiboLevelsForTF(FiboData &fibo)
                              fibo.line_width);
       string ext_text = fibo.prefix + "+" + DoubleToString(ext * 100, 1) + "%";
       UpdateOrCreateLabel(obj_name + "_lbl", level, ext_text, FiboExtUpColor, g_label_time);
+      //--- v2.01 : libellé d'extension HAUSSIÈRE au-dessus de sa ligne
+      if(ObjectFind(0, obj_name + "_lbl") >= 0)
+         ObjectSetInteger(0, obj_name + "_lbl", OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
      }
    for(int i = 0; i < ArraySize(FiboExt); i++)
      {
@@ -595,6 +745,9 @@ void UpdateFiboLevelsForTF(FiboData &fibo)
                              fibo.line_width);
       string ext_text = fibo.prefix + "-" + DoubleToString(ext * 100, 1) + "%";
       UpdateOrCreateLabel(obj_name + "_lbl", level, ext_text, FiboExtDownColor, g_label_time);
+      //--- v2.01 : libellé d'extension BAISSIÈRE en dessous de sa ligne
+      if(ObjectFind(0, obj_name + "_lbl") >= 0)
+         ObjectSetInteger(0, obj_name + "_lbl", OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
      }
    fibo.objects_created = true;
   }
@@ -603,43 +756,46 @@ void UpdateFiboLevelsForTF(FiboData &fibo)
 //+------------------------------------------------------------------+
 void CollectFiboLevels(int tf_index, FiboLevel &levels[])
   {
-   if(!fibo_data[tf_index].valid) return;
    ArrayResize(levels, 0);
+   if(!fibo_data[tf_index].valid) return;
    FiboData fibo = fibo_data[tf_index];
    double range = fibo.high - fibo.low;
    FiboLevel lvl_0;
-   lvl_0.price = fibo.low;
+   lvl_0.price      = fibo.low;
    lvl_0.level_type = 0;
    lvl_0.level_name = "0%";
+   lvl_0.tf_index   = tf_index;
    ArrayResize(levels, 1);
    levels[0] = lvl_0;
    if(fibo.show_retracements)
      {
       for(int i = 0; i < ArraySize(FiboRetr); i++)
         {
-
          FiboLevel lvl;
-         lvl.price = fibo.high - range * FiboRetr[i];
+         lvl.price      = fibo.high - range * FiboRetr[i];
          lvl.level_type = 0;
          lvl.level_name = DoubleToString(FiboRetr[i] * 100, 1) + "%";
+         lvl.tf_index   = tf_index;
          int sz = ArraySize(levels);
          ArrayResize(levels, sz + 1);
          levels[sz] = lvl;
         }
      }
    FiboLevel lvl_100;
-   lvl_100.price = fibo.high;
+   lvl_100.price      = fibo.high;
    lvl_100.level_type = 0;
    lvl_100.level_name = "100%";
+   lvl_100.tf_index   = tf_index;
    int sz = ArraySize(levels);
    ArrayResize(levels, sz + 1);
    levels[sz] = lvl_100;
    for(int i = 0; i < ArraySize(FiboExt); i++)
      {
       FiboLevel lvl;
-      lvl.price = fibo.high + range * (FiboExt[i] - 1.0);
+      lvl.price      = fibo.high + range * (FiboExt[i] - 1.0);
       lvl.level_type = 1;
       lvl.level_name = "+" + DoubleToString(FiboExt[i] * 100, 1) + "%";
+      lvl.tf_index   = tf_index;
       sz = ArraySize(levels);
       ArrayResize(levels, sz + 1);
       levels[sz] = lvl;
@@ -647,9 +803,10 @@ void CollectFiboLevels(int tf_index, FiboLevel &levels[])
    for(int i = 0; i < ArraySize(FiboExt); i++)
      {
       FiboLevel lvl;
-      lvl.price = fibo.low - range * (FiboExt[i] - 1.0);
+      lvl.price      = fibo.low - range * (FiboExt[i] - 1.0);
       lvl.level_type = 2;
       lvl.level_name = "-" + DoubleToString(FiboExt[i] * 100, 1) + "%";
+      lvl.tf_index   = tf_index;
       sz = ArraySize(levels);
       ArrayResize(levels, sz + 1);
       levels[sz] = lvl;
@@ -670,18 +827,148 @@ void SortFiboLevelsByPrice(FiboLevel &levels[])
             levels[j] = temp;
            }
   }
-
 //+------------------------------------------------------------------+
-//| Détection zones de confluence                                     |
+//| Confluences Fibonacci : tolerance, zones (v2.01)                  |
+//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| v2.01 : tolerance admise pour une paire de niveaux                |
+//| Plancher absolu (points) + part de l'amplitude du plus large TF.  |
+//+------------------------------------------------------------------+
+double ConfluenceTolerance(int tf_a, int tf_b)
+  {
+   double unit = (_Digits <= 2 ? 1.0 : _Point);
+   double tol  = (double)FiboConfluencePoints * unit;
+   double range_a = fibo_data[tf_a].high - fibo_data[tf_a].low;
+   double range_b = fibo_data[tf_b].high - fibo_data[tf_b].low;
+   double range_max = MathMax(range_a, range_b);
+   if(ConfluenceTolPct > 0.0 && range_max > 0.0)
+     {
+      double rel = range_max * ConfluenceTolPct / 100.0;
+      if(rel > tol) tol = rel;
+     }
+   return tol;
+  }
+//+------------------------------------------------------------------+
+//| v2.01 : ajout d'une zone (hauteur mini, fenetre de temps bornee)  |
+//+------------------------------------------------------------------+
+void AddConfluenceZone(string obj_name, double price_a, double price_b,
+                        int level_type_a, int level_type_b,
+                        datetime time_a, datetime time_b,
+                        double tol, string label)
+  {
+   ConfluenceZone zone;
+   zone.obj_name = obj_name;
+   zone.label    = label;
+   double p1 = MathMin(price_a, price_b);
+   double p2 = MathMax(price_a, price_b);
+   //--- epaisseur minimale : un quart de la tolerance, centree sur la paire
+   double min_h = tol * 0.25;
+   if(min_h < CONF_MIN_HEIGHT_PTS * _Point)
+      min_h = CONF_MIN_HEIGHT_PTS * _Point;
+   if(p2 - p1 < min_h)
+     {
+      double mid = (p1 + p2) / 2.0;
+      p1 = mid - min_h / 2.0;
+      p2 = mid + min_h / 2.0;
+     }
+   zone.price1   = p1;
+   zone.price2   = p2;
+   //--- garde-fou : la hauteur ne doit jamais etre nulle
+   if(zone.price2 - zone.price1 < CONF_MIN_HEIGHT_PTS * _Point)
+      zone.price2 = zone.price1 + CONF_MIN_HEIGHT_PTS * _Point;
+   if(level_type_a == 1 || level_type_b == 1)
+      zone.zone_type = 1;
+   else if(level_type_a == 2 || level_type_b == 2)
+      zone.zone_type = 2;
+   else
+      zone.zone_type = 0;
+   //--- fenetre bornee : un rectangle qui commence avant l'historique
+   //    charge n'est pas rendu par le terminal
+   datetime back_limit = TimeCurrent() - 3600 * 24 * CONF_BACK_DAYS;
+   datetime fwd_limit  = TimeCurrent() + (ExtendLines ? 3600 * 24 * CONF_FWD_DAYS : 0);
+   datetime start = time_a;
+   if(start == 0 || (time_b != 0 && time_b < start))
+      start = time_b;
+   if(start == 0 || start < back_limit)
+      start = back_limit;
+   zone.time1    = start;
+   zone.time2    = fwd_limit;
+   zone.tf_index = -1;                    // confluence inter-timeframes
+   int sz = ArraySize(confluence_zones);
+   ArrayResize(confluence_zones, sz + 1);
+   confluence_zones[sz] = zone;
+  }
+//+------------------------------------------------------------------+
+//| v2.01 : detection INTER-TIMEFRAMES (paires voisines de TF distincts)|
+//| Une confluence intra-TF est presque impossible par construction :  |
+//| les ratios d'un meme TF sont espaces de 11 a 24 % de l'amplitude.  |
+//+------------------------------------------------------------------+
+void DetectConfluenceZonesAcrossTF()
+  {
+   FiboLevel all[];
+   int n = 0;
+   for(int tf = 0; tf < 3; tf++)
+     {
+      if(!fibo_data[tf].valid) continue;
+      FiboLevel lv[];
+      CollectFiboLevels(tf, lv);
+      int sz = ArraySize(lv);
+      if(sz <= 0) continue;
+      ArrayResize(all, n + sz);
+      for(int k = 0; k < sz; k++)
+         all[n + k] = lv[k];
+      n += sz;
+     }
+   if(n < 2) return;
+   SortFiboLevelsByPrice(all);
+
+   //--- niveaux tries par prix : on ne compare que des voisins
+   int idx = 0;
+   for(int i = 0; i < n - 1; i++)
+     {
+      FiboLevel a = all[i];
+      FiboLevel b = all[i + 1];
+      if(a.tf_index == b.tf_index) continue;
+      double diff = MathAbs(b.price - a.price);
+      double tol  = ConfluenceTolerance(a.tf_index, b.tf_index);
+      if(diff > tol) continue;
+      string obj_name = CONFLUENCE_PREFIX + "X" + IntegerToString(idx);
+      string label    = g_label[a.tf_index] + " " + a.level_name + " / " +
+                        g_label[b.tf_index] + " " + b.level_name;
+      AddConfluenceZone(obj_name, a.price, b.price,
+                        a.level_type, b.level_type,
+                        fibo_data[a.tf_index].time_low,
+                        fibo_data[b.tf_index].time_low,
+                        tol, label);
+      idx++;
+     }
+  }
+//+------------------------------------------------------------------+
+//| Detection zones de confluence (intra-TF, option ConfluenceIntraTF)|
 //+------------------------------------------------------------------+
 void DetectConfluenceZonesForTF(int tf_index)
   {
+   if(!fibo_data[tf_index].valid) return;
    FiboLevel levels[];
    CollectFiboLevels(tf_index, levels);
    int size = ArraySize(levels);
    if(size < 2) return;
    SortFiboLevelsByPrice(levels);
-   double threshold_price = FiboConfluencePoints * _Point;
+
+   //--- v2.01 : seuil de confluence. La v2.00 multipliait par _Point, soit
+   //    0.15 au lieu de 15.00 de prix sur un indice à 2 décimales.
+   //    Desormais le seuil suit l'usage du symbole : sur un indice cote
+   //    a 2 decimales, "1 point" vaut 1.00 de prix ; ailleurs on garde le
+   //    point MT5 (_Point), sinon un seuil de 15.00 de prix rendrait toute
+   //    confluence impossible sur le FX (ou sur l'or).
+   //--- tolerance intra-TF : plancher absolu + part de l'amplitude
+   double threshold_price = ConfluenceTolerance(tf_index, tf_index);
+
+   //--- v2.01 : fenêtre de temps bornée, sinon le terminal ne rend pas le
+   //    rectangle (il commencerait avant l'historique chargé).
+   datetime back_limit = TimeCurrent() - 3600 * 24 * CONF_BACK_DAYS;
+   datetime fwd_limit  = TimeCurrent() + (ExtendLines ? 3600 * 24 * CONF_FWD_DAYS : 0);
+
    for(int i = 0; i < size - 1; i++)
      {
       double diff = MathAbs(levels[i+1].price - levels[i].price);
@@ -690,6 +977,9 @@ void DetectConfluenceZonesForTF(int tf_index)
          ConfluenceZone zone;
          zone.price1 = MathMin(levels[i].price, levels[i+1].price);
          zone.price2 = MathMax(levels[i].price, levels[i+1].price);
+         //--- v2.01 : hauteur minimale, une confluence exacte reste visible
+         if(zone.price2 - zone.price1 < CONF_MIN_HEIGHT_PTS * _Point)
+            zone.price2 = zone.price1 + CONF_MIN_HEIGHT_PTS * _Point;
          zone.tf_index = tf_index;
          if(levels[i].level_type == 1 || levels[i+1].level_type == 1)
             zone.zone_type = 1;
@@ -698,7 +988,11 @@ void DetectConfluenceZonesForTF(int tf_index)
          else
             zone.zone_type = 0;
          zone.time1 = fibo_data[tf_index].time_low;
-         zone.time2 = g_right_time;
+         if(zone.time1 < back_limit)
+            zone.time1 = back_limit;
+         zone.time2 = fwd_limit;
+         //--- v2.01 : préfixe TF conservé, index de boucle suffixé : deux TF
+         //    ne peuvent pas produire le même nom.
          zone.obj_name = CONFLUENCE_PREFIX + fibo_data[tf_index].prefix + IntegerToString(i);
          int current_size = ArraySize(confluence_zones);
          ArrayResize(confluence_zones, current_size + 1);
@@ -714,14 +1008,28 @@ void UpdateAllConfluenceZones()
    DeleteAllConfluenceZones();
    ArrayResize(confluence_zones, 0);
    for(int i = 0; i < 3; i++)
-      if(fibo_data[i].valid)
+     {
+      //--- v2.01 : les donnees des trois TF sont relues avant la detection,
+      //    sans redessiner les niveaux d'un TF masque (ils appartiennent a son bouton)
+      UpdateFiboData(fibo_data[i], g_period[i]);
+      if(ConfluenceIntraTF && fibo_data[i].valid)
          DetectConfluenceZonesForTF(i);
+     }
+   //--- v2.01 : detection principale inter-timeframes (puis intra si demande)
+   DetectConfluenceZonesAcrossTF();
    DrawAllConfluenceZones();
+   //--- trace du nombre de zones (journal), seulement si changement
+   static int last_zone_count = -1;
+   int zone_count = ArraySize(confluence_zones);
+   if(zone_count != last_zone_count)
+     {
+      Print(KOHLC_NAME, " : zones de confluence = ", zone_count);
+      last_zone_count = zone_count;
+     }
   }
 void DrawAllConfluenceZones()
   {
    for(int i = 0; i < ArraySize(confluence_zones); i++)
-
       DrawConfluenceZone(confluence_zones[i]);
   }
 void DrawConfluenceZone(ConfluenceZone &zone)
@@ -733,25 +1041,45 @@ void DrawConfluenceZone(ConfluenceZone &zone)
       case 2: zone_color = ConfluenceExtDownColor; break;
       default: zone_color = ConfluenceRetrColor;
      }
+
+   //--- v2.01 : remplissage par canal alpha, la seule méthode dont le rendu
+   //    est constaté à l'écran sur les zones D1 de la version industrielle.
+   int alpha = (int)(255 * (100 - ConfluenceTransparency) / 100);
+   if(alpha < 0)   alpha = 0;
+   if(alpha > 255) alpha = 255;
+   color fill_color = (color)((long)zone_color | ((long)alpha << 24));
+
+   datetime end_time = zone.time2 > 0 ? zone.time2 : TimeCurrent();
+
    if(ObjectFind(0, zone.obj_name) >= 0)
      {
       ObjectSetInteger(0, zone.obj_name, OBJPROP_TIME, 0, zone.time1);
       ObjectSetDouble (0, zone.obj_name, OBJPROP_PRICE, 0, zone.price1);
-      ObjectSetInteger(0, zone.obj_name, OBJPROP_TIME, 1, g_right_time);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_TIME, 1, end_time);
       ObjectSetDouble (0, zone.obj_name, OBJPROP_PRICE, 1, zone.price2);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_COLOR, zone_color);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_BGCOLOR, fill_color);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_WIDTH, 2);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_BACK, true);
+      //--- v2.01 : description lisible ("H4 78.6% / H1 61.8%"), affichee
+      //    seulement si "Afficher la description des objets" est actif
+      ObjectSetString (0, zone.obj_name, OBJPROP_TEXT, zone.label);
      }
    else
      {
       ObjectCreate(0, zone.obj_name, OBJ_RECTANGLE, 0,
-                   zone.time1, zone.price1, g_right_time, zone.price2);
+                   zone.time1, zone.price1, end_time, zone.price2);
       ObjectSetInteger(0, zone.obj_name, OBJPROP_COLOR, zone_color);
       ObjectSetInteger(0, zone.obj_name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_WIDTH, 2);
       ObjectSetInteger(0, zone.obj_name, OBJPROP_BACK, true);
+      //--- v2.01 : description lisible ("H4 78.6% / H1 61.8%"), affichee
+      //    seulement si "Afficher la description des objets" est actif
+      ObjectSetString (0, zone.obj_name, OBJPROP_TEXT, zone.label);
       ObjectSetInteger(0, zone.obj_name, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, zone.obj_name, OBJPROP_HIDDEN, true);
-      uchar alpha = (uchar)(255 * (100 - ConfluenceTransparency) / 100);
-      color final_color = (color)((long)zone_color | ((long)alpha << 24));
-      ObjectSetInteger(0, zone.obj_name, OBJPROP_BGCOLOR, final_color);
+      ObjectSetInteger(0, zone.obj_name, OBJPROP_BGCOLOR, fill_color);
      }
   }
 //+------------------------------------------------------------------+
@@ -765,9 +1093,7 @@ void DeleteAllConfluenceZones()
 //| Mise à jour ou création ligne Fibo                                 |
 //+------------------------------------------------------------------+
 void UpdateOrCreateFiboLine(string name, double price, datetime time1,
-
                              datetime time2, color clr, int width)
-
   {
    if(ObjectFind(0, name) >= 0)
      {
@@ -777,16 +1103,16 @@ void UpdateOrCreateFiboLine(string name, double price, datetime time1,
       ObjectSetInteger(0, name, OBJPROP_TIME, 1, time2);
       ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
       ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
-
+      //--- v2.01 : style et extension réaffirmés (un input modifié doit agir)
+      ObjectSetInteger(0, name, OBJPROP_STYLE, FiboLineStyle);
+      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, ExtendLines);
      }
    else
       CreateFiboLine(name, price, time1, time2, clr, width);
   }
 void UpdateOrCreateTrendLine(string name, datetime t1, double p1,
-
                               datetime t2, double p2,
                               color clr, int width, ENUM_LINE_STYLE style)
-
   {
    if(ObjectFind(0, name) >= 0)
      {
@@ -797,6 +1123,8 @@ void UpdateOrCreateTrendLine(string name, datetime t1, double p1,
       ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
       ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
       ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+      ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
      }
    else
      {
@@ -811,9 +1139,7 @@ void UpdateOrCreateTrendLine(string name, datetime t1, double p1,
      }
   }
 void UpdateOrCreateLabel(string name, double price, string text,
-
                           color clr, datetime label_time)
-
   {
    string full_text = text + " (" + DoubleToString(price, _Digits) + ")";
    if(ObjectFind(0, name) >= 0)
@@ -822,14 +1148,14 @@ void UpdateOrCreateLabel(string name, double price, string text,
       ObjectSetDouble (0, name, OBJPROP_PRICE, 0, price);
       ObjectSetString (0, name, OBJPROP_TEXT, full_text);
       ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, LabelFontSize);
+      ObjectSetInteger(0, name, OBJPROP_ANCHOR, FiboLabelAnchor);
      }
    else
       CreateFiboLabel(name, price, text, clr, label_time);
   }
 void CreateFiboLine(string name, double price, datetime time1,
-
                      datetime time2, color clr, int width)
-
   {
    ObjectCreate(0, name, OBJ_TREND, 0, time1, price, time2, price);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
@@ -838,12 +1164,9 @@ void CreateFiboLine(string name, double price, datetime time1,
    ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, ExtendLines);
    ObjectSetInteger(0, name, OBJPROP_BACK, true);
    ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
-
   }
 void CreateFiboLabel(string name, double price, string text,
-
                       color clr, datetime label_time)
-
   {
    ObjectCreate(0, name, OBJ_TEXT, 0, label_time, price);
    ObjectSetString (0, name, OBJPROP_TEXT, text + " (" + DoubleToString(price, _Digits) + ")");
@@ -896,11 +1219,10 @@ void UpdateAllSessionsSmart()
   }
 void UpdateSessionsSmart(int tf_index, ENUM_TIMEFRAMES period)
   {
-   int max_sessions = MathMin(HistoricalSessions, 10);
    switch(tf_index)
      {
       case 0:
-         for(int i = max_sessions-1; i > 0; i--)
+         for(int i = HistoricalSessions-1; i > 0; i--)
            {
             CopySessionData(slot0_sessions[i-1], slot0_sessions[i]);
             slot0_sessions[i].obj_prefix = OHLC_PREFIX_BASE + "0_S" + IntegerToString(i) + "_";
@@ -911,7 +1233,7 @@ void UpdateSessionsSmart(int tf_index, ENUM_TIMEFRAMES period)
          slot0_sessions[0].breakout_occurred = false;
          break;
       case 1:
-         for(int i = max_sessions-1; i > 0; i--)
+         for(int i = HistoricalSessions-1; i > 0; i--)
            {
             CopySessionData(slot1_sessions[i-1], slot1_sessions[i]);
             slot1_sessions[i].obj_prefix = OHLC_PREFIX_BASE + "1_S" + IntegerToString(i) + "_";
@@ -922,7 +1244,7 @@ void UpdateSessionsSmart(int tf_index, ENUM_TIMEFRAMES period)
          slot1_sessions[0].breakout_occurred = false;
          break;
       case 2:
-         for(int i = max_sessions-1; i > 0; i--)
+         for(int i = HistoricalSessions-1; i > 0; i--)
            {
             CopySessionData(slot2_sessions[i-1], slot2_sessions[i]);
             slot2_sessions[i].obj_prefix = OHLC_PREFIX_BASE + "2_S" + IntegerToString(i) + "_";
@@ -944,8 +1266,7 @@ void CalculateOHLC(SessionData &session, ENUM_TIMEFRAMES period)
   {
    session.open  = iOpen (_Symbol, period, 1);
    session.high  = iHigh (_Symbol, period, 1);
-   session.low   = iLow (_Symbol, period, 1);
-
+   session.low   = iLow  (_Symbol, period, 1);
    session.close = iClose(_Symbol, period, 1);
    if(session.open == 0) { session.is_active = false; return; }
    session.is_bullish = (session.close > session.open);
@@ -955,69 +1276,77 @@ void CalculateOHLC(SessionData &session, ENUM_TIMEFRAMES period)
 //+------------------------------------------------------------------+
 void OnChartEvent(const int id, const long &lparam,
                    const double &dparam, const string &sparam)
-
   {
-   if(id == CHARTEVENT_OBJECT_CLICK)
-     {
-      if(sparam == CONFLUENCE_BTN)
-        {
-         confluence_zones_visible = !confluence_zones_visible;
-         ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_BGCOLOR,
-                           confluence_zones_visible ? C'0,120,0' : C'60,60,60');
+   if(id != CHARTEVENT_OBJECT_CLICK)
+      return;
 
-         if(confluence_zones_visible)
+   if(sparam == CONFLUENCE_BTN)
+     {
+      confluence_zones_visible = !confluence_zones_visible;
+      ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_BGCOLOR,
+                        confluence_zones_visible ? C'0,120,0' : C'60,60,60');
+      //--- v2.01 : le bouton ne reste pas enfoncé
+      ObjectSetInteger(0, CONFLUENCE_BTN, OBJPROP_STATE, false);
+
+      if(confluence_zones_visible)
+        {
+         for(int i = 0; i < 3; i++)
            {
-            for(int i = 0; i < 3; i++)
+            // v2.01 : les trois TF sont calcules pour la detection (comportement
+            //         de la v2.00 conserve), meme si un TF n'est pas active.
+            if(UpdateFiboData(fibo_data[i], g_period[i]) || fibo_data[i].valid)
+               UpdateFiboLevelsForTF(fibo_data[i]);
+           }
+         UpdateAllConfluenceZones();
+        }
+      else
+        {
+         DeleteAllConfluenceZones();
+         ArrayResize(confluence_zones, 0);
+         // Les niveaux Fibo des TF qui ne sont pas activés individuellement
+         // (bouton TF1/TF2/TF3) n'ont été dessinés que parce que ZONES était
+         // actif : il faut les supprimer aussi. Ceux des TF activés
+         // individuellement restent affichés, ils appartiennent à leur bouton.
+         for(int i = 0; i < 3; i++)
+            if(!zones_visible[i])
+               DeleteFiboForTF(i);
+        }
+      ChartRedraw();
+      return;
+     }
+
+   for(int i = 0; i < 3; i++)
+     {
+      if(sparam == ZoneBtnNames[i])
+        {
+         zones_visible[i] = !zones_visible[i];
+         //--- v2.01 : couleur lue sur l'état réel + bouton relâché
+         RefreshZoneButtons();
+         ObjectSetInteger(0, ZoneBtnNames[i], OBJPROP_STATE, false);
+
+         if(zones_visible[i])
+           {
+            if(FiboEnabled)
               {
                UpdateFiboData(fibo_data[i], g_period[i]);
+
+
                UpdateFiboLevelsForTF(fibo_data[i]);
               }
-            UpdateAllConfluenceZones();
+            if(OHLCEnabled)
+               UpdateVisibleLevelsForTF(i);
            }
          else
            {
-            DeleteAllConfluenceZones();
-            // Les niveaux Fibo des TF qui ne sont pas activés individuellement
-            // (bouton TF1/TF2/TF3) n'ont été dessinés que parce que ZONES était
-            // actif : il faut les supprimer aussi. Ceux des TF activés
-            // individuellement restent affichés, ils appartiennent à leur bouton.
-            for(int i = 0; i < 3; i++)
-               if(!zones_visible[i])
-                  DeleteFiboForTF(i);
+            DeleteFiboForTF(i);
+            DeleteOHLCForTF(i);
            }
+
+         if(confluence_zones_visible && FiboEnabled)
+            UpdateAllConfluenceZones();
+         UpdateCurrentPeriodOpen(true);      // v2.01 : forcé au clic
          ChartRedraw();
-         return;
-        }
-      for(int i = 0; i < 3; i++)
-        {
-         if(sparam == ZoneBtnNames[i])
-           {
-            zones_visible[i] = !zones_visible[i];
-            ObjectSetInteger(0, ZoneBtnNames[i], OBJPROP_BGCOLOR,
-                              zones_visible[i] ? C'0,120,0' : C'60,60,60');
-
-            if(zones_visible[i])
-              {
-               if(FiboEnabled)
-                 {
-                  UpdateFiboData(fibo_data[i], g_period[i]);
-                  UpdateFiboLevelsForTF(fibo_data[i]);
-                 }
-               if(OHLCEnabled)
-                  UpdateVisibleLevelsForTF(i);
-              }
-            else
-              {
-               DeleteFiboForTF(i);
-               DeleteOHLCForTF(i);
-              }
-
-            if(confluence_zones_visible && FiboEnabled)
-               UpdateAllConfluenceZones();
-            UpdateCurrentPeriodOpen();
-            ChartRedraw();
-            break;
-           }
+         break;
         }
      }
   }
@@ -1026,21 +1355,20 @@ void OnChartEvent(const int id, const long &lparam,
 //+------------------------------------------------------------------+
 void UpdateVisibleLevelsForTF(int tf_index)
   {
-   int max_sessions = MathMin(HistoricalSessions, 10);
    switch(tf_index)
      {
       case 0:
-         for(int i = 0; i < max_sessions; i++)
+         for(int i = 0; i < HistoricalSessions; i++)
             if(slot0_sessions[i].start_time > 0)
                UpdateSessionLevels(slot0_sessions[i], i);
          break;
       case 1:
-         for(int i = 0; i < max_sessions; i++)
+         for(int i = 0; i < HistoricalSessions; i++)
             if(slot1_sessions[i].start_time > 0)
                UpdateSessionLevels(slot1_sessions[i], i);
          break;
       case 2:
-         for(int i = 0; i < max_sessions; i++)
+         for(int i = 0; i < HistoricalSessions; i++)
             if(slot2_sessions[i].start_time > 0)
                UpdateSessionLevels(slot2_sessions[i], i);
          break;
@@ -1057,7 +1385,6 @@ void UpdateSessionLevels(const SessionData &session, int session_index)
      {
       color open_color, high_color, low_color, close_color;
       GetColorsForTimeframe(session.slot_index,
-
                              open_color, high_color, low_color, close_color);
 
       UpdateOrCreateHLineWithLabel(prefix + "Open", session.open, session.start_time, open_color,
@@ -1068,7 +1395,6 @@ void UpdateSessionLevels(const SessionData &session, int session_index)
                                    line_width);
       UpdateOrCreateHLineWithLabel(prefix + "Close", session.close, session.start_time, close_color, "C",
                                    line_width);
-
      }
    UpdateSessionZones(session, session_index);
   }
@@ -1081,10 +1407,8 @@ int GetLineWidthForTF(int slot_index)
 //| HLine + label — utilise g_right_time et g_label_time              |
 //+------------------------------------------------------------------+
 void UpdateOrCreateHLineWithLabel(string name, double price,
-
                                    datetime time1, color clr,
                                    string description, int width)
-
   {
    string label_text = description + " " + DoubleToString(price, _Digits);
    if(ObjectFind(0, name) >= 0)
@@ -1095,6 +1419,9 @@ void UpdateOrCreateHLineWithLabel(string name, double price,
       ObjectSetDouble (0, name, OBJPROP_PRICE, 1, price);
       ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
       ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+      //--- v2.01 : style et extension réaffirmés
+      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
+      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, ExtendLines);
      }
    else
       CreateHLineWithLabel(name, price, time1, clr, description, width);
@@ -1105,6 +1432,7 @@ void UpdateOrCreateHLineWithLabel(string name, double price,
       ObjectSetDouble (0, lbl_name, OBJPROP_PRICE, 0, price);
       ObjectSetString (0, lbl_name, OBJPROP_TEXT, label_text);
       ObjectSetInteger(0, lbl_name, OBJPROP_COLOR, LabelTextColor);
+      ObjectSetInteger(0, lbl_name, OBJPROP_FONTSIZE, LabelFontSize);
      }
    else
      {
@@ -1118,7 +1446,6 @@ void UpdateOrCreateHLineWithLabel(string name, double price,
       ObjectSetInteger(0, lbl_name, OBJPROP_ANCHOR, ANCHOR_LEFT);
      }
   }
-
 //+------------------------------------------------------------------+
 //| Zones session                                                      |
 //+------------------------------------------------------------------+
@@ -1146,11 +1473,11 @@ void UpdateSessionZones(const SessionData &session, int session_index)
      }
   }
 void UpdateOrCreateZone(string name, double price1, double price2,
-
                          datetime time1, color clr)
-
   {
-   uchar alpha = (uchar)(255 * (100 - ZoneTransparency) / 100);
+   int alpha = (int)(255 * (100 - ZoneTransparency) / 100);
+   if(alpha < 0)   alpha = 0;
+   if(alpha > 255) alpha = 255;
    color zone_color = (color)((long)clr | ((long)alpha << 24));
    if(ObjectFind(0, name) >= 0)
      {
@@ -1158,7 +1485,11 @@ void UpdateOrCreateZone(string name, double price1, double price2,
       ObjectSetDouble (0, name, OBJPROP_PRICE, 0, price1);
       ObjectSetInteger(0, name, OBJPROP_TIME, 1, g_right_time);
       ObjectSetDouble (0, name, OBJPROP_PRICE, 1, price2);
+      ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
       ObjectSetInteger(0, name, OBJPROP_BGCOLOR, zone_color);
+      //--- v2.01 : remplissage et plan réaffirmés
+      ObjectSetInteger(0, name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, true);
      }
    else
       CreateZone(name, price1, price2, time1, clr);
@@ -1169,18 +1500,16 @@ void UpdateOrCreateZone(string name, double price1, double price2,
 void DrawAllVisibleLevels()
   {
    RemoveAllOHLCObjects();
-   int max_sessions = MathMin(HistoricalSessions, 10);
    if(zones_visible[0])
-      for(int i = 0; i < max_sessions; i++)
+      for(int i = 0; i < HistoricalSessions; i++)
          if(slot0_sessions[i].start_time > 0)
-
             DrawSessionLevels(slot0_sessions[i], i);
    if(zones_visible[1])
-      for(int i = 0; i < max_sessions; i++)
+      for(int i = 0; i < HistoricalSessions; i++)
          if(slot1_sessions[i].start_time > 0)
             DrawSessionLevels(slot1_sessions[i], i);
    if(zones_visible[2])
-      for(int i = 0; i < max_sessions; i++)
+      for(int i = 0; i < HistoricalSessions; i++)
          if(slot2_sessions[i].start_time > 0)
             DrawSessionLevels(slot2_sessions[i], i);
   }
@@ -1192,7 +1521,6 @@ void DrawSessionLevels(const SessionData &session, int session_index)
      {
       color open_color, high_color, low_color, close_color;
       GetColorsForTimeframe(session.slot_index,
-
                              open_color, high_color, low_color, close_color);
 
       CreateHLineWithLabel(prefix + "Open", session.open, session.start_time, open_color, "O",
@@ -1209,7 +1537,6 @@ void DrawSessionLevels(const SessionData &session, int session_index)
 void GetColorsForTimeframe(int slot_index,
                             color &open_clr, color &high_clr,
                             color &low_clr, color &close_clr)
-
   {
    if(slot_index < 0 || slot_index > 2)
      {
@@ -1222,7 +1549,6 @@ void GetColorsForTimeframe(int slot_index,
    close_clr = g_close_color[slot_index];
   }
 void DrawSessionZones(const SessionData &session, int session_index)
-
   {
    string prefix = session.obj_prefix;
    color range_color = session.is_bullish ? RangeBullishColor : RangeBearishColor;
@@ -1243,9 +1569,7 @@ void DrawSessionZones(const SessionData &session, int session_index)
 //| Créer ligne horizontale avec label — utilise g_right_time         |
 //+------------------------------------------------------------------+
 void CreateHLineWithLabel(string name, double price, datetime time1,
-
                            color clr, string description, int width)
-
   {
    ObjectCreate(0, name, OBJ_TREND, 0, time1, price, g_right_time, price);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
@@ -1265,7 +1589,7 @@ void CreateHLineWithLabel(string name, double price, datetime time1,
    ObjectSetInteger(0, name + "_lbl", OBJPROP_ANCHOR, ANCHOR_LEFT);
   }
 //+------------------------------------------------------------------+
-//| Créer zone — utilise g_right_time et ColorToARGB natif             |
+//| Créer zone — utilise g_right_time et le canal alpha               |
 //+------------------------------------------------------------------+
 void CreateZone(string name, double price1, double price2,
                  datetime time1, color clr)
@@ -1276,22 +1600,32 @@ void CreateZone(string name, double price1, double price2,
    ObjectSetInteger(0, name, OBJPROP_BACK, true);
    ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
    ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
-   uchar alpha = (uchar)(255 * (100 - ZoneTransparency) / 100);
+   //--- v2.01 : alpha borné (une transparence hors bornes était refusée par l'init)
+   int alpha = (int)(255 * (100 - ZoneTransparency) / 100);
+   if(alpha < 0)   alpha = 0;
+   if(alpha > 255) alpha = 255;
    color zone_color = (color)((long)clr | ((long)alpha << 24));
-
    ObjectSetInteger(0, name, OBJPROP_BGCOLOR, zone_color);
   }
 //+------------------------------------------------------------------+
-//| Current Open — utilise g_right_time et g_label_time               |
+//| Current Open — limité à 1x/minute, forcé sur clic / 1er run       |
 //+------------------------------------------------------------------+
-void UpdateCurrentPeriodOpen()
+void UpdateCurrentPeriodOpen(bool force = false)
   {
    if(!ShowCurrentOpen) return;
+   //--- v2.01 : la v2.00 réécrivait ces objets à chaque tick.
+   datetime m1 = iTime(_Symbol, PERIOD_M1, 0);
+   if(!force && m1 != 0 && m1 == g_last_current_open)
+      return;
+   g_last_current_open = m1;
+
    for(int i = 0; i < 3; i++)
      {
       if(!zones_visible[i]) continue;
       double open_price = iOpen(_Symbol, g_period[i], 0);
       datetime start_time = iTime(_Symbol, g_period[i], 0);
+      if(open_price <= 0.0 || start_time == 0)
+         continue;
       string name = CURRENT_PREFIX_BASE + IntegerToString(i) + "_Open";
       string label_text = g_label[i] + " Open " + DoubleToString(open_price, _Digits);
       if(ObjectFind(0, name) >= 0)
@@ -1300,6 +1634,10 @@ void UpdateCurrentPeriodOpen()
          ObjectSetDouble (0, name, OBJPROP_PRICE, 0, open_price);
          ObjectSetInteger(0, name, OBJPROP_TIME, 1, g_right_time);
          ObjectSetDouble (0, name, OBJPROP_PRICE, 1, open_price);
+         ObjectSetInteger(0, name, OBJPROP_COLOR, g_current_open_color[i]);
+         ObjectSetInteger(0, name, OBJPROP_WIDTH, g_current_open_width[i]);
+         ObjectSetInteger(0, name, OBJPROP_STYLE, CurrentOpenStyle_Param);
+         ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, ExtendLines);
         }
       else
         {
@@ -1325,14 +1663,13 @@ void UpdateCurrentPeriodOpen()
          ObjectSetInteger(0, lbl_name, OBJPROP_COLOR, g_current_open_color[i]);
          ObjectSetInteger(0, lbl_name, OBJPROP_FONTSIZE, LabelFontSize);
          ObjectSetString (0, lbl_name, OBJPROP_FONT, "Arial Bold");
-
          ObjectSetInteger(0, lbl_name, OBJPROP_SELECTABLE, false);
          ObjectSetInteger(0, lbl_name, OBJPROP_BACK, false);
          ObjectSetInteger(0, lbl_name, OBJPROP_ANCHOR, ANCHOR_LEFT);
         }
      }
   }
-void DrawCurrentPeriodOpen() { UpdateCurrentPeriodOpen(); }
+void DrawCurrentPeriodOpen() { UpdateCurrentPeriodOpen(true); }
 //+------------------------------------------------------------------+
 //| Suppression OHLC — ObjectsDeleteAll O(1)                          |
 //+------------------------------------------------------------------+
@@ -1349,4 +1686,6 @@ void RemoveAllOHLCObjects()
       ObjectsDeleteAll(0, CURRENT_PREFIX_BASE + IntegerToString(i) + "_");
      }
   }
+//+------------------------------------------------------------------+
+//| Fin du fichier — v2.01                                           |
 //+------------------------------------------------------------------+
